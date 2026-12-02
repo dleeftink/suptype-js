@@ -2,6 +2,7 @@
 // classes opt-in automatically...
 
 class Schema {
+  // to do: protect handles
   static blueprints = new WeakMap();
   static templates = new WeakMap();
 
@@ -50,6 +51,7 @@ class Schema {
     return Reflect.construct(BlueprintClass, [], root);
   }*/
 
+  // to do: protect default
   static get default() {
     if (!this.templates.has(this)) {
       const chain = [];
@@ -61,14 +63,17 @@ class Schema {
         }
         current = Object.getPrototypeOf(current);
       }
+      // template can still be mutated
       this.templates.set(this, Object.assign({}, ...chain));
     }
+    // Storing a compiled factory function in this.templates
+    // e.g., () => ({ bio: "", age: 0, relations: [], skills: [], tags: [] }) is the ideal end-state.
     return this.templates.get(this);
   }
 
   constructor(options = {}) {
     // 1. Factory mode: new.target is the root class right below Function.prototype
-    // or just: if (new.target === Object) {
+    // or just do: if (new.target === Object) {
     if (Object.getPrototypeOf(new.target) === Function.prototype) {
       Object.assign(this, options);
       return;
