@@ -1,6 +1,8 @@
 // Dataseal.js - define typed schema's via Class ctor
 // classes opt-in automatically...
 
+// While subset,shape,predicate, etc. will be implemented on the instance axis, it is also interesting that we can check the class axis without 'full' instantiation
+
 class Schema {
   // to do: protect handles
   static blueprints = new WeakMap();
@@ -14,12 +16,14 @@ class Schema {
     }
   }
 
+  // Get the blueprint as Object => no walk
+  // note: Schema.$ !== Schema.$
   static get $() {
     // Auto-seal on first access if this subclass defines its own constructor
+    // Beware: A logging read, or a read from a debugger or another module, (likely?) seals the class to itself if .$ is read out of order
     if (
-      !this.blueprints.has(this) &&
-      Object.getPrototypeOf(this) !== Function.prototype &&
-      Object.hasOwn(this.prototype, "constructor")
+      !this.blueprints.has(this) 
+      && Object.getPrototypeOf(this) !== Function.prototype && Object.hasOwn(this.prototype, "constructor") // => redundant
     ) {
       this.$ = this;
     }
@@ -30,7 +34,7 @@ class Schema {
       : undefined;
   }
 
-  // Get the blueprint as Class
+  // Get the blueprint as Class => short walk
   /*static get $() {
     if (
       !this.blueprints.has(this) &&
@@ -51,7 +55,7 @@ class Schema {
     return Reflect.construct(BlueprintClass, [], root);
   }*/
 
-  // to do: protect default
+  // to do: protect default?
   static get default() {
     if (!this.templates.has(this)) {
       const chain = [];
@@ -74,14 +78,21 @@ class Schema {
   constructor(options = {}) {
     // 1. Factory mode: new.target is the root class right below Function.prototype
     // or just do: if (new.target === Object) {
+    // => Object.getPrototypeOf(Schema) === Function.prototype is true today only by accident
     if (Object.getPrototypeOf(new.target) === Function.prototype) {
       Object.assign(this, options);
       return;
     }
 
     // 2. Normal instantiation (triggers lazy sealing & chain composition)
+    // => need protection against __proto__,
+    // => but also > this whole mechanism will likely be swapped out, getters/setters + optional reactive hooks
     Object.assign(this, new.target.default, options);
   }
+  
+  // hasInstance is looked up via [[GetMethod]] per check.
+  // => Keep it a stable data property, not a getter, for monomorphism.
+  // => V8 will inline a stable hasInstance call; a getter defeats that.
 }
 
 class User extends Schema {
