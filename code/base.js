@@ -219,3 +219,14 @@ class Admin extends User {
 
   }
 }
+
+class System extends Admin {
+  constructor(
+    options = {
+      rootPrivilege: Boolean
+    }
+  ) {
+    super(options)
+  }
+}
+
