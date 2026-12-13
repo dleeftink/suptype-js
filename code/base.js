@@ -39,11 +39,11 @@ class Schema {
       if (node === String || node === Number || node === Boolean) {
         return () => new node().valueOf();
       }
-      return () => new node(); // Handles Date, Map, Set, custom classes, AND nested Schema subclasses!
+      return () => new node(); // Handles Date, Map, Set, custom classes, nested Schema subclasses
     }
 
     // 2. Array literal blueprint (e.g., [String], [Relation], [{ type: String }])
-    // Note: Keep item factories for future .push() / validation hooks!
+    // Note: Keep item factories for future .push() / validation hooks
     if (Array.isArray(node)) {
       const itemFactories = node.map((item) => Schema.#compileFactory(item,false)());
       return () => []
@@ -174,45 +174,59 @@ class Schema {
   }
 }
 
-
 class User extends Schema {
 
-  // to do: Canonical Inhabitant / Witness types where defaults can be reasonably inferred
-  // partial witness function (witness(T)) that produces a canonical inhabitant
-  // leave uninhabited or negative types unwitnessed
+  // to do:
+  // - [x] partial witness function (witness(T)) that produces a canonical inhabitant
+  // - [ ] [open] leave uninhabited or negative types unwitnessed -> when complex types land
 
+  // to do: allow lazy default factories inside schema definitions (e.g. createdAt: () => new Date())
+  // needs to distinguish blueprint factories from runtime values
+  
   constructor(
     options = {
-      test: {oi:Number},
+      test: {value:Number},
       profile: {avatar: String},
       bio: String,
       age: Number,
       role: String,
-      relations: [{type: String, age: Number, AOC: [Object], meta: [{}]}],
+      relations: [Relation],
       skills: [String],
     }
   ) {
-    // console.log(arguments.length === 0 || arguments[0] === undefined)
     super(options);
+  }
+}
+
+class Relation extends Schema {
+
+  constructor(
+    options = {
+      type: String, age: Number, AOC: [Object], meta: [{}]
+    }
+  ) {
+    super(options)
   }
 }
 
 class Admin extends User {
 
   #timestamp
-  // maybe => static computed = { timestamp: (s) => s.timestamp ?? ~~performance.now() };
 
-  // to do: how to narrow
+  // defer => in case we need impure or computed properties:
+  // when colliding with a typed constructor field
+  // static computed = { timestamp: (s) => s.timestamp ?? ~~performance.now() };
+
   constructor(
     options = {
       permissions: [String],
-      // nested:{...User.$}, // ==> maybe if you need mixing... > to do: handle track defaults vs templated sources correctly => works with SchemaV1
+      // relations: null, // loose narrow => can be freely reassigned
+      // relations: [undefined], // narrow inside container => still allows undefined to be pushed
+      relations: undefined, // strict narrow => cannot be reassigned
+      // nested:{...User.$}, // ==> if you need mixing... then what?
     }
   ) {
     super(options);
-    // naively assigning a computed => unstable between call frames
-    // useful or anti-pattern? both have their uses
-    // this.timestamp = ~~performance.now() ==> should throw
 
     // insight: let class impurities live in #private fields
     this.#timestamp = ~~performance.now()
@@ -230,10 +244,17 @@ class System extends Admin {
   }
 }
 
+// Javascript is the userland DSL
+// but what if we need to revalidate?
+// - [ ] likely move DSL into .test(), .check() .validate() or set min/max() {} method that is called on schema mutations/transactions/etc.
+
 class Range extends Schema {
   constructor(options = { min: Number, max: Number }) {
     super(options);
-    // to do: check for post-probe inhabitants
-    if (this.max <= this.min) throw new RangeError("Range: max must exceed min");
+    // Skip the domain check during probing (where min/max are the
+    // Number constructor, not numbers).
+    if (typeof this.min === "number" && this.max <= this.min) {
+      throw new RangeError("Range: max must exceed min");
+    }
   }
 }
