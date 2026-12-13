@@ -1,99 +1,179 @@
 // Dataseal.js - define typed schema's via Class ctor
 // classes opt-in automatically...
 
-// While subset,shape,predicate, etc. will be implemented on the instance axis, it is also interesting that we can check the class axis without 'full' instantiation
-
 class Schema {
-  // to do: protect handles
-  static blueprints = new WeakMap();
-  static templates = new WeakMap();
+  static #blueprints = new WeakMap();
+  static #templates = new WeakMap();
+  static #probing = false;
 
   static set $(ClassRef) {
-    if (!this.blueprints.has(this)) {
-      this.blueprints.set(this, ClassRef);
+    if (!Schema.#blueprints.has(this)) {
+      Schema.#blueprints.set(this, ClassRef);
     } else {
-      throw new Error("Cannot mutate seal");
+      throw new Error(`Cannot mutate ${ClassRef.name} seal`);
     }
   }
 
-  // Get the blueprint as Object => no walk
-  // note: Schema.$ !== Schema.$
   static get $() {
-    // Auto-seal on first access if this subclass defines its own constructor
-    // Beware: A logging read, or a read from a debugger or another module, (likely?) seals the class to itself if .$ is read out of order
-    if (
-      !this.blueprints.has(this) 
-      && Object.getPrototypeOf(this) !== Function.prototype && Object.hasOwn(this.prototype, "constructor") // => redundant
-    ) {
+    if (!Schema.#blueprints.has(this)) {
       this.$ = this;
     }
 
-    const BlueprintClass = this.blueprints.get(this);
-    return BlueprintClass
-      ? Reflect.construct(BlueprintClass, [], Object)
-      : undefined;
-  }
-
-  // Get the blueprint as Class => short walk
-  /*static get $() {
-    if (
-      !this.blueprints.has(this) &&
-      Object.getPrototypeOf(this) !== Function.prototype &&
-      Object.hasOwn(this.prototype, "constructor")
-    ) {
-      this.$ = this;
-    }
-    const BlueprintClass = this.blueprints.get(this);
+    const BlueprintClass = Schema.#blueprints.get(this);
     if (!BlueprintClass) return undefined;
 
-    // Walk to the root class right below Function.prototype
-    let root = this;
-    while (Object.getPrototypeOf(root) !== Function.prototype) {
-      root = Object.getPrototypeOf(root);
+    try {
+      Schema.#probing = true;
+      return Reflect.construct(BlueprintClass, [], Object);
+    } finally {
+      Schema.#probing = null;
     }
-
-    return Reflect.construct(BlueprintClass, [], root);
-  }*/
-
-  // to do: protect default?
-  static get default() {
-    if (!this.templates.has(this)) {
-      const chain = [];
-      let current = this;
-      while (current && Object.getPrototypeOf(current) !== Function.prototype) {
-        const bp = current.$;
-        if (bp) {
-          chain.unshift(bp);
-        }
-        current = Object.getPrototypeOf(current);
-      }
-      // template can still be mutated
-      this.templates.set(this, Object.assign({}, ...chain));
-    }
-    // Storing a compiled factory function in this.templates
-    // e.g., () => ({ bio: "", age: 0, relations: [], skills: [], tags: [] }) is the ideal end-state.
-    return this.templates.get(this);
   }
 
-  constructor(options = {}) {
-    // 1. Factory mode: new.target is the root class right below Function.prototype
-    // or just do: if (new.target === Object) {
-    // => Object.getPrototypeOf(Schema) === Function.prototype is true today only by accident
-    if (Object.getPrototypeOf(new.target) === Function.prototype) {
+  // Recursive compiler: Blueprint Node -> Factory Function () => BaseValue
+  static #compileFactory(node, isRoot = false) {
+    // 1. Any constructible type (String, Number, Boolean, Date, Map, Schema subclasses, unknown classes)
+    if (typeof node === "function") {
+      if (node === BigInt) return () => 0n;
+      if (node === Symbol) return () => Symbol();
+      if (node === String || node === Number || node === Boolean) {
+        return () => new node().valueOf();
+      }
+      return () => new node(); // Handles Date, Map, Set, custom classes, AND nested Schema subclasses!
+    }
+
+    // 2. Array literal blueprint (e.g., [String], [Relation], [{ type: String }])
+    // Note: Keep item factories for future .push() / validation hooks!
+    if (Array.isArray(node)) {
+      const itemFactories = node.map((item) => Schema.#compileFactory(item,false)());
+      return () => []
+    }
+
+    // 3. Nested Schema subclasses -> Delegate to their compiled factory
+    // still needed?
+    if (typeof node === "function" && node.prototype instanceof Schema) {
+      return () => node.default;
+    }
+
+    // 5. Plain object blueprints -> Build property descriptors with getters/setters
+    if (node && typeof node === "object") {
+      const compiledEntries = Object.entries(node).map(([key, spec]) => [
+        key,
+        Schema.#compileFactory(spec, false), // Child nodes are NOT root
+        spec
+      ]);
+
+      const isPlainObject = (obj) =>
+        obj !== null && typeof obj === "object" && Object.getPrototypeOf(obj) === Object.prototype;
+
+      const buildDescriptors = () => {
+        const descriptors = {};
+        for (const [key, valueFactory, spec] of compiledEntries) {
+          let ver = 0
+          let val = valueFactory();
+          descriptors[key] = {
+            enumerable: true,
+            configurable: false,
+            get() {
+              return val;
+            },
+            set(v) {
+              if(v === spec ||
+                typeof spec === 'function' && typeof v === 'function'
+                // || typeof v[Symbol.iterator] === 'function'
+              ) return
+
+              // If `val` is a nested schema object and `v` is a plain object,
+              // assign keys into `val` so nested setters trigger & `preventExtensions` is respected!
+              if (isPlainObject(val) && isPlainObject(v)) {
+                for (const k of Object.keys(v)) {
+                  if (k === "__proto__" || k === "constructor") continue;
+                  if (k in val) {
+                    val[k] = v[k]; // Triggers `oi` setter!
+                  }
+                }
+                return;
+              }
+              val = v;
+            }
+          };
+
+        }
+        return descriptors;
+      };
+
+      // Root returns raw descriptors for `Object.defineProperties(this, ...)`
+      // Nested nodes materialize into a real, sealed object with those descriptors
+      const builder = isRoot
+        ? buildDescriptors
+        : () =>
+            Object.preventExtensions(
+              Object.defineProperties({}, buildDescriptors())
+            );
+
+
+      return builder
+    }
+
+    // 6. Concrete literal defaults (e.g., age: 18, role: "guest")
+    return () => node;
+  }
+
+  static get default() {
+    if (!Schema.#templates.has(this)) {
+      const parent = Object.getPrototypeOf(this);
+      const hasParentSchema = parent?.prototype instanceof Schema;
+
+      // 1. Trigger/retrieve the parent class's already-compiled factory (recursive up the chain)
+      if (hasParentSchema && !Schema.#templates.has(parent)) {
+        void parent.default; // Ensures parent's factory is compiled & cached once
+      }
+      const parentFactory = hasParentSchema
+        ? Schema.#templates.get(parent)
+        : null;
+
+      // 2. Compile ONLY this class's own local blueprint (`this.$`)
+      const ownFactory = Schema.#compileFactory(this.$, true);
+
+      // 3. Compose: invoke parent's compiled factory + own compiled factory
+      const composedFactory = parentFactory
+        ? () => Object.assign(parentFactory(), ownFactory())
+        : ownFactory;
+
+      Schema.#templates.set(this, composedFactory);
+    }
+    return Schema.#templates.get(this)();
+  }
+
+  constructor(options) {
+
+    if (Schema.#probing) {
       Object.assign(this, options);
+      Object.preventExtensions(this)
       return;
     }
 
-    // 2. Normal instantiation (triggers lazy sealing & chain composition)
-    // => need protection against __proto__,
-    // => but also > this whole mechanism will likely be swapped out, getters/setters + optional reactive hooks
-    Object.assign(this, new.target.default, options);
+    // Copies fresh getter/setter descriptors directly onto `this`
+    Object.defineProperties(this, new.target.default)
+    // here we seem to only apply top-level..?
+
+    if (Schema.#probing === null) {
+
+      // Safe assignment: triggers the newly defined setters & blocks __proto__ pollution
+      if (options && typeof options === "object") {
+        for (const key of Object.keys(options)) {
+          if (key === "__proto__" || key === "constructor") continue;
+          if (key in this) {
+            this[key] = options[key];
+          }
+        }
+      }
+
+      Object.preventExtensions(this);
+    }
   }
-  
-  // hasInstance is looked up via [[GetMethod]] per check.
-  // => Keep it a stable data property, not a getter, for monomorphism.
-  // => V8 will inline a stable hasInstance call; a getter defeats that.
 }
+
 
 class User extends Schema {
   constructor(
