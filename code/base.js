@@ -176,26 +176,46 @@ class Schema {
 
 
 class User extends Schema {
+
+  // to do: Canonical Inhabitant / Witness types where defaults can be reasonably inferred
+  // partial witness function (witness(T)) that produces a canonical inhabitant
+  // leave uninhabited or negative types unwitnessed
+
   constructor(
     options = {
+      test: {oi:Number},
+      profile: {avatar: String},
       bio: String,
       age: Number,
       role: String,
       relations: [{type: String, age: Number, AOC: [Object], meta: [{}]}],
       skills: [String],
-      tags: [String]
     }
   ) {
+    // console.log(arguments.length === 0 || arguments[0] === undefined)
     super(options);
   }
 }
 
 class Admin extends User {
+
+  #timestamp
+  // maybe => static computed = { timestamp: (s) => s.timestamp ?? ~~performance.now() };
+
+  // to do: how to narrow
   constructor(
     options = {
-      permissions: [String]
+      permissions: [String],
+      // nested:{...User.$}, // ==> maybe if you need mixing... > to do: handle track defaults vs templated sources correctly => works with SchemaV1
     }
   ) {
     super(options);
+    // naively assigning a computed => unstable between call frames
+    // useful or anti-pattern? both have their uses
+    // this.timestamp = ~~performance.now() ==> should throw
+
+    // insight: let class impurities live in #private fields
+    this.#timestamp = ~~performance.now()
+
   }
 }
