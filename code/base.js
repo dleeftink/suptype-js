@@ -230,3 +230,10 @@ class System extends Admin {
   }
 }
 
+class Range extends Schema {
+  constructor(options = { min: Number, max: Number }) {
+    super(options);
+    // to do: check for post-probe inhabitants
+    if (this.max <= this.min) throw new RangeError("Range: max must exceed min");
+  }
+}
